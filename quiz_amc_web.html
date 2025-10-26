@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quiz AMC - Géomatique M2</title>
+    <!-- Chargement de Tailwind CSS pour un style moderne et réactif -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Configuration de la police Inter et style de base */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+        }
+
+        /* Styles spécifiques pour le quiz */
+        .quiz-container {
+            max-width: 800px;
+            margin: 2rem auto;
+            padding: 2rem;
+            background: white;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+
+        .question-card {
+            border-left: 5px solid #10b981; /* Vert émeraude */
+            padding-left: 1rem;
+            margin-bottom: 2rem;
+            background-color: #f0fdf4; /* Vert très clair */
+        }
+
+        .option-button {
+            transition: all 0.2s;
+            cursor: pointer;
+            text-align: left;
+            border: 1px solid #d1d5db;
+        }
+
+        .option-button:hover:not(.disabled):not(.correct):not(.incorrect) {
+            background-color: #e5e7eb;
+        }
+
+        .correct {
+            background-color: #d1fae5; /* Vert succès */
+            border-color: #10b981;
+            font-weight: 600;
+        }
+
+        .incorrect {
+            background-color: #fee2e2; /* Rouge erreur */
+            border-color: #ef4444;
+            font-weight: 600;
+        }
+
+        .disabled {
+            pointer-events: none;
+            opacity: 0.8;
+        }
+
+        .modal {
+            position: fixed;
+            z-index: 1000;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            overflow: auto;
+            background-color: rgba(0, 0, 0, 0.6);
+        }
+
+        .modal-content {
+            background-color: #fefefe;
+            margin: 10% auto;
+            padding: 20px;
+            border: 1px solid #888;
+            width: 90%;
+            max-width: 700px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="quiz-container rounded-xl">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-gray-800">Quiz d'Analyse Multicritère et SIG</h1>
+            <p class="text-lg text-gray-600">Master 2 Géomatique - Testez vos connaissances</p>
+            <p id="authStatus" class="text-xs text-gray-500 mt-1">Authentification en cours...</p>
+
+            <div id="scoreDisplay" class="text-xl font-semibold mt-4 p-2 bg-blue-100 text-blue-800 rounded-lg hidden">Score: 0/0</div>
+        </header>
+
+        <div id="quizContent">
+            <!-- Les questions seront injectées ici par JavaScript -->
+        </div>
+
+        <div id="resultSection" class="text-center mt-10 hidden">
+            <h2 class="text-3xl font-bold text-gray-800 mb-4">Résultats du Quiz</h2>
+            <p id="finalScore" class="text-4xl font-extrabold text-green-600 mb-6"></p>
+            <p id="feedbackMessage" class="text-xl text-gray-700 mb-8"></p>
+            <p id="saveStatus" class="text-sm text-gray-500 mb-4"></p>
+            <div class="flex flex-col sm:flex-row justify-center space-y-4 sm:space-y-0 sm:space-x-4">
+                <button id="restartButton" onclick="startQuiz()" class="px-6 py-3 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-300">
+                    Recommencer le Quiz
+                </button>
+                <!-- Bouton pour voir les résultats, visible uniquement après la sauvegarde -->
+                <button id="viewResultsButton" onclick="showResultsModal()" class="px-6 py-3 bg-gray-500 text-white font-semibold rounded-lg shadow-md hover:bg-gray-600 transition duration-300 hidden">
+                    Voir les Résultats Enregistrés (Admin)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal pour afficher tous les résultats -->
+    <div id="resultsModal" class="modal hidden">
+        <div class="modal-content">
+            <div class="flex justify-between items-center mb-4">
+                <h3 class="text-2xl font-bold">Tous les Résultats du Quiz</h3>
+                <span onclick="document.getElementById('resultsModal').classList.add('hidden')" class="text-3xl font-bold cursor-pointer text-gray-500 hover:text-gray-800">&times;</span>
+            </div>
+            <div id="allResultsList" class="max-h-96 overflow-y-auto space-y-3 p-2 bg-gray-50 rounded-lg">
+                <p>Chargement des résultats...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Déclaration des variables globales
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.appId = null;
+        window.quizResponses = {}; // Pour stocker temporairement les réponses de l'étudiant
+
+        const authStatusElement = document.getElementById('authStatus');
+
+        // Initialisation et Authentification Firebase
+        async function initializeFirebase() {
+            try {
+                // Variables globales fournies par l'environnement
+                const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+                window.appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+                if (!firebaseConfig || Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase config is missing.");
+                    authStatusElement.textContent = "Erreur: Configuration Firebase manquante.";
+                    return;
+                }
+
+                const app = initializeApp(firebaseConfig);
+                window.db = getFirestore(app);
+                window.auth = getAuth(app);
+
+                authStatusElement.textContent = "Authentification en cours...";
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(window.auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(window.auth);
+                }
+
+                onAuthStateChanged(window.auth, (user) => {
+                    if (user) {
+                        window.userId = user.uid;
+                        authStatusElement.textContent = `Authentifié(e) : ${window.userId}`;
+                        startQuiz(); // Démarre le quiz une fois l'authentification réussie
+                    } else {
+                        window.userId = 'anonymous_' + crypto.randomUUID();
+                        authStatusElement.textContent = "Connecté(e) anonymement.";
+                        startQuiz(); // Démarre le quiz même si anonyme
+                    }
+                });
+
+            } catch (error) {
+                console.error("Erreur lors de l'initialisation de Firebase ou de l'authentification:", error);
+                authStatusElement.textContent = "Erreur d'authentification.";
+            }
+        }
+
+        // Fonction pour sauvegarder le résultat du quiz dans Firestore
+        window.saveQuizResult = async function(score, total) {
+            if (!window.db || !window.userId) {
+                console.error("Base de données non initialisée ou utilisateur non authentifié.");
+                document.getElementById('saveStatus').textContent = "Erreur de sauvegarde : service indisponible.";
+                return;
+            }
+
+            const saveStatusElement = document.getElementById('saveStatus');
+            saveStatusElement.textContent = "Sauvegarde en cours...";
+
+            // Chemin de la collection : /artifacts/{appId}/public/data/quiz_results
+            const resultsCollectionPath = `artifacts/${window.appId}/public/data/quiz_results`;
+            const resultsRef = collection(window.db, resultsCollectionPath);
+
+            const resultData = {
+                userId: window.userId,
+                score: score,
+                totalQuestions: total,
+                percentage: (score / total) * 100,
+                responses: window.quizResponses, // Réponses détaillées
+                timestamp: serverTimestamp()
+            };
+
+            try {
+                await addDoc(resultsRef, resultData);
+                saveStatusElement.textContent = "Résultat sauvegardé avec succès !";
+                
+                // Afficher le bouton de l'admin après la sauvegarde
+                document.getElementById('viewResultsButton').classList.remove('hidden');
+
+            } catch (e) {
+                console.error("Erreur lors de l'ajout du document: ", e);
+                saveStatusElement.textContent = `Erreur de sauvegarde : ${e.message}`;
+            }
+        }
+
+        // Fonction pour afficher le modal des résultats (Admin/Collecte)
+        window.showResultsModal = async function() {
+            if (!window.db) {
+                console.error("Base de données non initialisée.");
+                return;
+            }
+
+            const modal = document.getElementById('resultsModal');
+            const list = document.getElementById('allResultsList');
+            list.innerHTML = '<p class="text-center text-indigo-600 font-semibold">Chargement des résultats...</p>';
+            modal.classList.remove('hidden');
+
+            const resultsCollectionPath = `artifacts/${window.appId}/public/data/quiz_results`;
+            const resultsRef = collection(window.db, resultsCollectionPath);
+
+            try {
+                const q = query(resultsRef);
+                const querySnapshot = await getDocs(q);
+                
+                if (querySnapshot.empty) {
+                    list.innerHTML = '<p class="text-center text-gray-500">Aucun résultat n\'a encore été enregistré.</p>';
+                    return;
+                }
+                
+                let html = '<ul class="divide-y divide-gray-200">';
+                querySnapshot.forEach((doc) => {
+                    const data = doc.data();
+                    const date = data.timestamp ? new Date(data.timestamp.toDate()).toLocaleTimeString('fr-FR', {
+                        year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
+                    }) : 'N/A';
+                    
+                    html += `
+                        <li class="py-3">
+                            <p class="text-md font-medium text-gray-800">Utilisateur ID: <span class="text-xs font-mono bg-gray-200 p-1 rounded">${data.userId}</span></p>
+                            <p class="text-xl font-bold text-indigo-700">Score: ${data.score}/${data.totalQuestions} (${Math.round(data.percentage)}%)</p>
+                            <p class="text-sm text-gray-500">Date de soumission: ${date}</p>
+                            <!-- Vous pouvez étendre ceci pour afficher toutes les réponses détaillées si nécessaire -->
+                        </li>
+                    `;
+                });
+                html += '</ul>';
+                list.innerHTML = html;
+
+            } catch (e) {
+                console.error("Erreur lors de la récupération des résultats: ", e);
+                list.innerHTML = '<p class="text-center text-red-500">Erreur lors de la récupération des données.</p>';
+            }
+        }
+
+        // Lance l'initialisation au chargement de la page
+        document.addEventListener('DOMContentLoaded', initializeFirebase);
+    </script>
+
+    <script>
+        // Le JSON du quiz (pas de changement ici)
+        const quizData = {
+          "questions": [
+            {
+              "questionNumber": 1,
+              "question": "Quel est l'objectif principal de l'Analyse Multicritère (AMC) couplée aux SIG (AMC-SIG) dans le cadre des problèmes de décision spatiale ?",
+              "answerOptions": [
+                {"text": "Éliminer tous les critères conflictuels avant la prise de décision.", "isCorrect": false, "rationale": "L'AMC est précisément conçue pour gérer et intégrer des critères conflictuels, non pour les éliminer."},
+                {"text": "Déterminer un compromis satisfaisant en prenant en compte la diversité des critères (quantitatifs et qualitatifs).", "isCorrect": true, "rationale": "L'AMC vise à définir un cadre de résolution qui gère la diversité des critères pour parvenir à des compromis satisfaisants, aidant ainsi à la prise de décision."},
+                {"text": "Simplifier les problèmes de décision spatiale en utilisant un seul critère prépondérant.", "isCorrect": false, "rationale": "L'AMC s'applique aux problèmes complexes impliquant un grand nombre d'alternatives et plusieurs critères, donc la simplification par un seul critère n'est pas son but."},
+                {"text": "Remplacer l'expertise des décideurs par une solution purement mathématique.", "isCorrect": false, "rationale": "L'AMC est un outil d'aide à la décision qui structure le problème, mais elle n'a pas pour but de remplacer les décideurs et leur expertise."}
+              ],
+              "hint": "L'objectif principal est lié à la gestion de la complexité et de la diversité des facteurs dans le processus de décision."
+            },
+            {
+              "questionNumber": 2,
+              "question": "Parmi les étapes de l'AMC-SIG listées par Ronald C. Estoque (2011), laquelle est la première et fondamentale ?",
+              "answerOptions": [
+                {"text": "Agréger les critères.", "isCorrect": false, "rationale": "L'agrégation des critères est l'avant-dernière étape, elle ne peut être réalisée qu'après la définition et la pondération des facteurs."},
+                {"text": "Déterminer le poids de chaque facteur.", "isCorrect": false, "rationale": "La pondération arrive après la définition et la normalisation des critères, elle n'est donc pas la première étape."},
+                {"text": "Fixer l'objectif et définir le problème.", "isCorrect": true, "rationale": "Selon Estoque (2011), la première étape indispensable est de bien cerner ce que l'on veut résoudre, c'est-à-dire fixer l'objectif et définir le problème."},
+                {"text": "Normaliser les scores des facteurs.", "isCorrect": false, "rationale": "La normalisation est la troisième étape, elle sert à rendre comparables les facteurs définis lors de l'étape précédente."}
+              ],
+              "hint": "Sans un point de départ clair, il est impossible de choisir les facteurs à analyser."
+            },
+            {
+              "questionNumber": 3,
+              "question": "Pourquoi la normalisation (ou standardisation) des facteurs est-elle indispensable en Analyse Multicritère ?",
+              "answerOptions": [
+                {"text": "Elle permet de convertir toutes les données raster en données vectorielles.", "isCorrect": false, "rationale": "La normalisation est une opération sur les valeurs des critères, indépendante du format géographique (raster ou vecteur)."},
+                {"text": "Elle permet de ramener les valeurs hétérogènes à une échelle commune pour une comparaison équitable.", "isCorrect": true, "rationale": "La normalisation est essentielle pour rendre comparables des variables de nature et d'unités différentes (comme des pourcentages, des mètres ou des kilomètres) sur une échelle d'aptitude commune (souvent 0 à 1)."},
+                {"text": "Elle est utilisée uniquement pour l'agrégation finale des critères.", "isCorrect": false, "rationale": "La normalisation précède la pondération et l'agrégation ; elle est une étape préparatoire pour la comparaison des critères."},
+                {"text": "Elle permet de fixer le coefficient de pondération de chaque critère.", "isCorrect": false, "rationale": "C'est la pondération qui fixe l'importance relative des critères, pas la normalisation."}
+              ],
+              "hint": "Pensez à la nécessité de comparer des données exprimées dans des unités différentes (par exemple, des degrés et des mètres)."
+            },
+            {
+              "questionNumber": 4,
+              "question": "Quelle méthode de pondération des critères est la plus couramment utilisée dans le contexte de l'AMC, et se base sur une comparaison deux à deux des critères ?",
+              "answerOptions": [
+                {"text": "La méthode du Rating (évaluation par notation sur centile).", "isCorrect": false, "rationale": "Le Rating est une méthode de pondération, mais la comparaison par paire est l'approche clé du Processus Analytique Hiérarchique (AHP)."},
+                {"text": "La méthode du Processus Hiérarchique Analytique (AHP) basée sur la comparaison par paire (pairwise comparison).", "isCorrect": true, "rationale": "Développée par Saaty (1977), l'AHP avec la comparaison par paire est l'approche la plus largement utilisée en AMC pour dériver les poids des critères."},
+                {"text": "La méthode du Ranking (classement simple du moins au plus important).", "isCorrect": false, "rationale": "Le Ranking est une méthode de pondération simple, mais moins détaillée que l'AHP basée sur la comparaison par paire."},
+                {"text": "La reclassification des valeurs catégorielles.", "isCorrect": false, "rationale": "La reclassification est une méthode de normalisation/standardisation des facteurs, pas une méthode de pondération."}
+              ],
+              "hint": "Elle utilise une échelle de 1 à 9 pour mesurer la préférence relative entre deux facteurs et porte un nom de processus hiérarchique."
+            },
+            {
+              "questionNumber": 5,
+              "question": "Dans le cadre de l'AHP (Analytical Hierarchy Process), quelle est la signification d'une note de 9 dans la matrice de comparaison par paire entre deux facteurs i1 et i2 ?",
+              "answerOptions": [
+                {"text": "Le facteur i1 est absolument moins important que le facteur i2.", "isCorrect": false, "rationale": "Une note de 9 signifie une importance 'absolue' ou 'extrême', mais c'est le facteur recevant la note qui est le plus important (ici i1)."},
+                {"text": "Le facteur i1 a la même importance que le facteur i2.", "isCorrect": false, "rationale": "La note 1 correspond à une préférence égale (même importance)."},
+                {"text": "Le facteur i1 a une priorité (est extrêmement important) sur le facteur i2.", "isCorrect": true, "rationale": "Une note de 9 sur l'échelle de Saaty signifie que le facteur noté est 'extrêmement important' ou a la 'priorité' par rapport à l'autre."},
+                {"text": "Le facteur i1 a une importance légèrement plus grande que i2.", "isCorrect": false, "rationale": "La note 3 correspond à une importance 'légèrement plus grande'."}
+              ],
+              "hint": "Cette note se situe à l'extrémité de l'échelle d'importance relative."
+            },
+            {
+              "questionNumber": 6,
+              "question": "Quelle est l'une des principales différences entre la normalisation par reclassification (classes rigides) et la standardisation par fonction d'appartenance floue (fuzzy membership function) ?",
+              "answerOptions": [
+                {"text": "La reclassification est toujours réalisée sur des données raster, tandis que la fonction floue est pour les données vectorielles.", "isCorrect": false, "rationale": "Les deux méthodes peuvent s'appliquer aux valeurs de critères, quelle que soit leur représentation spatiale raster ou vectorielle."},
+                {"text": "La reclassification attribue des valeurs discrètes (ex: 1, 3, 5), alors que la fonction floue attribue un score continu entre 0 et 1.", "isCorrect": true, "rationale": "La fonction floue modélise l'incertitude et les zones de transition en attribuant un degré d'appartenance continu de 0 à 1, tandis que la reclassification utilise des classes discrètes."},
+                {"text": "La fonction floue est une étape de pondération, alors que la reclassification est une étape de validation.", "isCorrect": false, "rationale": "Les deux sont des méthodes de standardisation/normalisation des facteurs, pas de pondération ou de validation."},
+                {"text": "La fonction floue permet d'ignorer complètement les valeurs extrêmes (pente < 5° et pente > 20°).", "isCorrect": false, "rationale": "Les fonctions floues intègrent au contraire ces seuils, mais avec des zones de transition douces, plutôt que de les ignorer."}
+              ],
+              "hint": "Pensez à la manière dont l'incertitude et les seuils sont gérés : de manière binaire ou progressive."
+            },
+            {
+              "questionNumber": 7,
+              "question": "Que signifie un Ratio de Cohérence (RC) de 0,15 dans le cadre de l'AHP, et quelle action est recommandée ?",
+              "answerOptions": [
+                {"text": "La cohérence est acceptable; le processus de pondération est terminé.", "isCorrect": false, "rationale": "Un RC est acceptable seulement s'il est inférieur à 0,10."},
+                {"text": "Le jugement est parfaitement cohérent; les poids sont définitifs.", "isCorrect": false, "rationale": "La cohérence parfaite correspond à RC = 0."},
+                {"text": "Il y a une incohérence significative; il faut revoir et ajuster les notations de la matrice de comparaison.", "isCorrect": true, "rationale": "Un RC supérieur ou égal à 0,10 indique une incohérence significative des jugements, nécessitant la révision des notations de la matrice."},
+                {"text": "Le modèle est invalide; il faut abandonner l'AHP et utiliser le Ranking.", "isCorrect": false, "rationale": "L'incohérence significative demande un ajustement des jugements, pas l'abandon immédiat de la méthode AHP."}
+              ],
+              "hint": "Rappelez-vous le seuil d'acceptabilité pour le Ratio de Cohérence."
+            },
+            {
+              "questionNumber": 8,
+              "question": "Lors de la standardisation des facteurs, si l'on utilise une fonction d'appartenance 'Linéaire croissante', comment l'influence du facteur évolue-t-elle par rapport à sa valeur ?",
+              "answerOptions": [
+                {"text": "L'influence est maximale au début, puis diminue et sature rapidement (fonction J).", "isCorrect": false, "rationale": "Ceci décrit une fonction en forme de J (ou décroissante puis stable), pas une fonction Linéaire croissante."},
+                {"text": "L'influence change progressivement et symétriquement autour d'un point optimal (fonction S ou Gaussienne).", "isCorrect": false, "rationale": "Ceci décrit une fonction en forme de S ou une fonction gaussienne, utilisée pour modéliser une zone de transition."},
+                {"text": "L'influence augmente ou diminue proportionnellement et constamment à sa valeur (ex: plus la pente est forte, plus l'érosion augmente).", "isCorrect": true, "rationale": "Une fonction Linéaire implique un changement constant et proportionnel ; par exemple, l'aptitude augmente de manière linéaire avec la valeur du facteur jusqu'à un seuil."},
+                {"text": "L'influence reste constante quelle que soit la valeur du facteur.", "isCorrect": false, "rationale": "Ceci correspondrait à un facteur dont la normalisation n'est pas nécessaire ou qui est déjà binaire (contrainte)."}
+              ],
+              "hint": "Le terme 'Linéaire' fait référence à la nature de la relation entre la valeur du facteur et son score d'aptitude (0 à 1)."
+            },
+            {
+              "questionNumber": 9,
+              "question": "Quelle est la définition exacte du 'Poids' d'un critère dans le modèle d'Analyse Multicritère ?",
+              "answerOptions": [
+                {"text": "Le niveau de sensibilité ou de risque que représente chaque valeur de ce critère (Degré de vulnérabilité).", "isCorrect": false, "rationale": "Cette définition correspond au 'Degré de vulnérabilité' ou d'aptitude, qui est le score normalisé du facteur, non son poids dans le modèle global."},
+                {"text": "L'importance relative attribuée à ce critère dans le modèle de combinaison, son total devant généralement être égal à 1 ou 100%.", "isCorrect": true, "rationale": "Le 'Poids' est l'importance relative (coefficient) qui sera utilisé pour pondérer le critère normalisé lors de l'agrégation. Le total des poids doit sommer à 1 ou 100% (sauf pour certains modèles non compensatoires)."},
+                {"text": "Le score d'appartenance floue que l'on attribue à la valeur brute du facteur.", "isCorrect": false, "rationale": "C'est le résultat de l'étape de standardisation/normalisation, qui est le score d'aptitude, pas le poids du critère dans le modèle global."},
+                {"text": "Le nombre de classes finales qui seront créées sur la carte de résultat.", "isCorrect": false, "rationale": "Ceci est le 'Nombre de classes' final et n'a pas de rapport direct avec le poids des critères."}
+              ],
+              "hint": "Le poids sert à équilibrer les facteurs dans l'équation finale d'agrégation."
+            },
+            {
+              "questionNumber": 10,
+              "question": "Dans le contexte de l'AMC-SIG, que permet l'agrégation finale des critères (étape 5) ?",
+              "answerOptions": [
+                {"text": "De convertir les données raster en données vectorielles pour la visualisation.", "isCorrect": false, "rationale": "L'agrégation est une opération mathématique combinant des couches, indépendante du changement de format géographique."},
+                {"text": "De classer les facteurs par ordre d'importance (Ranking) pour la matrice de comparaison.", "isCorrect": false, "rationale": "Le Ranking se fait avant l'agrégation et sert à la pondération, pas à la combinaison finale."},
+                {"text": "De multiplier les scores normalisés de chaque facteur par leur poids respectif pour obtenir la carte de solution finale.", "isCorrect": true, "rationale": "L'agrégation des critères utilise typiquement l'équation de Combinaison Linéaire Pondérée (WLC) : \\sum (Poids_i \\times Critère_i), produisant la carte de solution."},
+                {"text": "De vérifier si le Ratio de Cohérence est inférieur à 0,10.", "isCorrect": false, "rationale": "La vérification de la cohérence (RC) est la dernière sous-étape de l'AHP, qui précède l'agrégation des critères dans le SIG."}
+              ],
+              "hint": "Cette étape utilise la formule finale qui intègre les poids (coefficients) et les scores normalisés de chaque facteur."
+            }
+          ]
+        };
+
+        let currentScore = 0;
+        let answeredQuestions = 0;
+        const totalQuestions = quizData.questions.length;
+
+        const quizContent = document.getElementById('quizContent');
+        const resultSection = document.getElementById('resultSection');
+        const finalScoreDisplay = document.getElementById('finalScore');
+        const feedbackMessage = document.getElementById('feedbackMessage');
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        
+        // Ces fonctions sont maintenant globales (dans window) pour être appelables après l'init Firebase
+        
+        window.startQuiz = function() {
+            currentScore = 0;
+            answeredQuestions = 0;
+            window.quizResponses = {}; // Réinitialiser l'objet de réponses
+            quizContent.innerHTML = '';
+            quizContent.classList.remove('hidden');
+            resultSection.classList.add('hidden');
+            scoreDisplay.classList.remove('hidden');
+            document.getElementById('saveStatus').textContent = "";
+            document.getElementById('viewResultsButton').classList.add('hidden'); // Cacher le bouton Admin au début
+
+            // Afficher toutes les questions
+            quizData.questions.forEach((q, index) => {
+                const questionElement = document.createElement('div');
+                questionElement.classList.add('mb-8', 'p-4', 'rounded-lg', 'question-card');
+                questionElement.innerHTML = `
+                    <h3 class="text-xl font-semibold mb-4 text-gray-800">
+                        Question ${index + 1}/${totalQuestions}: ${q.question}
+                    </h3>
+                    <div id="options-${index}" class="space-y-3">
+                        ${q.answerOptions.map((option, optIndex) => `
+                            <button
+                                id="q${index}o${optIndex}"
+                                onclick="checkAnswer(${index}, ${optIndex})"
+                                class="option-button w-full p-3 rounded-lg shadow-sm text-gray-700 bg-white"
+                            >
+                                ${option.text}
+                            </button>
+                        `).join('')}
+                    </div>
+                    <p id="rationale-${index}" class="text-sm mt-4 p-3 rounded-lg hidden"></p>
+                `;
+                quizContent.appendChild(questionElement);
+            });
+
+            updateScoreDisplay();
+        }
+
+        window.updateScoreDisplay = function() {
+            scoreDisplay.textContent = `Score: ${currentScore}/${totalQuestions}`;
+            if (answeredQuestions === totalQuestions) {
+                showResults();
+            }
+        }
+
+        window.checkAnswer = function(questionIndex, selectedOptionIndex) {
+            if (document.getElementById(`q${questionIndex}o${selectedOptionIndex}`).classList.contains('disabled')) return;
+
+            const question = quizData.questions[questionIndex];
+            const selectedOption = question.answerOptions[selectedOptionIndex];
+            const optionsContainer = document.getElementById(`options-${questionIndex}`);
+            const buttons = optionsContainer.querySelectorAll('.option-button');
+            const rationaleElement = document.getElementById(`rationale-${questionIndex}`);
+
+            // Enregistrer la réponse de l'étudiant
+            window.quizResponses[questionIndex + 1] = {
+                question: question.question,
+                selectedAnswer: selectedOption.text,
+                isCorrect: selectedOption.isCorrect
+            };
+
+            // Désactiver tous les boutons pour cette question
+            buttons.forEach(btn => btn.classList.add('disabled'));
+
+            if (selectedOption.isCorrect) {
+                // Réponse correcte
+                document.getElementById(`q${questionIndex}o${selectedOptionIndex}`).classList.add('correct');
+                currentScore++;
+            } else {
+                // Réponse incorrecte
+                document.getElementById(`q${questionIndex}o${selectedOptionIndex}`).classList.add('incorrect');
+                
+                // Mettre en surbrillance la bonne réponse
+                question.answerOptions.forEach((opt, optIndex) => {
+                    if (opt.isCorrect) {
+                        document.getElementById(`q${questionIndex}o${optIndex}`).classList.add('correct');
+                    }
+                });
+            }
+
+            // Afficher la justification
+            rationaleElement.textContent = `Justification : ${selectedOption.rationale}`;
+            rationaleElement.classList.remove('hidden');
+            rationaleElement.classList.add(selectedOption.isCorrect ? 'bg-green-100/70' : 'bg-red-100/70', 'text-gray-700');
+            
+            answeredQuestions++;
+            updateScoreDisplay();
+        }
+
+        window.showResults = function() {
+            quizContent.classList.add('hidden');
+            scoreDisplay.classList.add('hidden');
+            resultSection.classList.remove('hidden');
+
+            finalScoreDisplay.textContent = `${currentScore}/${totalQuestions}`;
+            
+            let message = '';
+            const percentage = (currentScore / totalQuestions) * 100;
+
+            if (percentage === 100) {
+                message = "Félicitations ! Vous maîtrisez parfaitement l'Analyse Multicritère pour la Géomatique.";
+                finalScoreDisplay.classList.remove('text-red-600', 'text-yellow-600');
+                finalScoreDisplay.classList.add('text-green-600');
+            } else if (percentage >= 70) {
+                message = "Très bien ! Vous avez une excellente compréhension des concepts clés de l'AMC.";
+                finalScoreDisplay.classList.remove('text-red-600', 'text-green-600');
+                finalScoreDisplay.classList.add('text-yellow-600');
+            } else {
+                message = "Bon début. Revoyez les étapes de l'AMC et les méthodes de pondération pour améliorer votre score.";
+                finalScoreDisplay.classList.remove('text-green-600', 'text-yellow-600');
+                finalScoreDisplay.classList.add('text-red-600');
+            }
+            feedbackMessage.textContent = message;
+
+            // Appel de la fonction de sauvegarde après la fin du quiz
+            window.saveQuizResult(currentScore, totalQuestions);
+        }
+
+        // L'appel de startQuiz est maintenant déplacé dans initializeFirebase (module script) pour garantir l'authentification.
+    </script>
+</body>
+</html>
